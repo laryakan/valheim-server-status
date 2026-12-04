@@ -50,18 +50,30 @@ if [ "$(grep -Fxc "0 5 * * * $CWD/vss.maintenance # vss-maintenance" "$MOCK_ROOT
   echo "FAIL: schedule was not unique or unrelated root cron entries changed" >&2
   exit 1
 fi
-if ! setup_main --schedule-maintenance --no-upgrade ||
-   ! setup_main --schedule-maintenance --no-upgrade ||
-   [ "$(grep -Fxc "0 5 * * * $CWD/vss.maintenance --no-upgrade # vss-maintenance" "$MOCK_ROOT_CRON")" -ne 1 ] ||
+if ! setup_main --schedule-maintenance --with-update ||
+   ! setup_main --schedule-maintenance --with-update ||
+   [ "$(grep -Fxc "0 5 * * * $CWD/vss.maintenance --with-update # vss-maintenance" "$MOCK_ROOT_CRON")" -ne 1 ] ||
    [ "$(grep -Fc '# vss-maintenance' "$MOCK_ROOT_CRON")" -ne 1 ] ||
    ! grep -Fxq '15 2 * * * /usr/local/bin/backup-world' "$MOCK_ROOT_CRON"; then
-  echo 'FAIL: restart-only schedule did not replace the previous entry idempotently' >&2
+  echo 'FAIL: update schedule did not replace the previous entry idempotently' >&2
   exit 1
 fi
-if setup_main --schedule-maintenance --no-upgrade extra ||
+if ! setup_main --schedule-maintenance --with-update branch=public ||
+   [ "$(grep -Fxc "0 5 * * * $CWD/vss.maintenance --with-update public # vss-maintenance" "$MOCK_ROOT_CRON")" -ne 1 ]; then
+  echo 'FAIL: update schedule did not persist the explicit branch' >&2
+  exit 1
+fi
+if setup_main --schedule-maintenance --no-update extra ||
    setup_main --schedule-maintenance invalid ||
-   ! grep -Fxq "0 5 * * * $CWD/vss.maintenance --no-upgrade # vss-maintenance" "$MOCK_ROOT_CRON"; then
+   setup_main --schedule-maintenance --with-update typo ||
+   ! grep -Fxq "0 5 * * * $CWD/vss.maintenance --with-update public # vss-maintenance" "$MOCK_ROOT_CRON"; then
   echo 'FAIL: invalid scheduling arguments changed the cron entry' >&2
+  exit 1
+fi
+if ! setup_main --schedule-maintenance --no-update ||
+   ! grep -Fxq "0 5 * * * $CWD/vss.maintenance # vss-maintenance" "$MOCK_ROOT_CRON" ||
+   [ "$(grep -Fc '# vss-maintenance' "$MOCK_ROOT_CRON")" -ne 1 ]; then
+  echo 'FAIL: restart-only schedule did not replace the update entry' >&2
   exit 1
 fi
 maintenance_check_output="$(check_maintenance_cron)"

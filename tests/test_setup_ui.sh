@@ -83,11 +83,17 @@ fi
 (
   run_server_maintenance() { printf 'run %s\n' "$*" >> "$TMPDIR_UI/maintenance-actions"; }
   set_maintenance_cron() { printf 'schedule %s\n' "$*" >> "$TMPDIR_UI/maintenance-actions"; }
-  printf '19\nRESTART\n20\nSCHEDULE\n0\n' | NO_COLOR=1 new_menu > "$TMPDIR_UI/restart-menu.out"
+  VSSSTEAMBRANCH=public
+  printf '15\nUPDATE\n16\nSCHEDULE\n19\nRESTART\n20\nSCHEDULE\n0\n' | NO_COLOR=1 new_menu > "$TMPDIR_UI/update-menu.out"
 )
-if ! grep -Fxq 'run --no-upgrade' "$TMPDIR_UI/maintenance-actions" ||
-   ! grep -Fxq 'schedule --no-upgrade' "$TMPDIR_UI/maintenance-actions"; then
-  echo 'FAIL: restart-only menu actions did not pass the no-upgrade option' >&2
+if ! grep -Fq 'Configured Steam branch: public' "$TMPDIR_UI/update-menu.out" ||
+   ! grep -Fq 'default_pre1_0' "$TMPDIR_UI/update-menu.out" ||
+   ! grep -Fq 'public-test' "$TMPDIR_UI/update-menu.out" ||
+   ! grep -Fxq 'run --with-update' "$TMPDIR_UI/maintenance-actions" ||
+   ! grep -Fxq 'schedule --with-update' "$TMPDIR_UI/maintenance-actions" ||
+   ! grep -Fxq 'run --no-update' "$TMPDIR_UI/maintenance-actions" ||
+   ! grep -Fxq 'schedule --no-update' "$TMPDIR_UI/maintenance-actions"; then
+  echo 'FAIL: maintenance menu actions did not select the correct mode' >&2
   exit 1
 fi
 

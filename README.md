@@ -56,19 +56,23 @@ Valheim updates are explicit because all profiles share the same server files. D
 
 ```bash
 ./setup --maintenance-update
-# Or select a Steam branch for this update:
-./setup --maintenance-update public
-# Restart without running SteamCMD:
-./setup --maintenance-update --no-upgrade
+# Update using the configured branch, or select a branch for this run:
+./setup --maintenance-update --with-update
+./setup --maintenance-update --with-update public
 # With the player warning and delay when players are connected:
-./vss.maintenance --no-upgrade
+./vss.maintenance --with-update branch=public
+# Show maintenance usage and supported branches:
+./vss.maintenance --help
+./setup --maintenance-help
 ```
 
-The command stops every installed profile's Valheim service, refreshes each configured Discord status message to reflect the stopped service, runs SteamCMD once against the shared `VHSERVERDIR`, then starts only the services that were active before the request, sequentially. A Discord refresh is skipped if the webhook or a valid message ID is missing; a failed refresh or 15-second timeout is reported without preventing maintenance or restarts. After restart, the normal profile Discord cron updates the message; if that job is disabled, update it manually. Services that were already stopped remain stopped. `vss.maintenance` checks connected-player state across all profiles, sends one warning when needed, then calls the same operation. The warning title and description use the shared `VSS_LANG` setting (`en` or `fr`). Setup can schedule it as one global job; do not schedule it separately per profile.
+The command stops every installed profile's Valheim service, refreshes each configured Discord status message to reflect the stopped service, optionally runs one SteamCMD update against the shared `VHSERVERDIR`, then starts only the services that were active before the request, sequentially. A Discord refresh is skipped if the webhook or a valid message ID is missing; a failed refresh or 15-second timeout is reported without preventing maintenance or restarts. After restart, the normal profile Discord cron updates the message; if that job is disabled, update it manually. Services that were already stopped remain stopped. `vss.maintenance` checks connected-player state across all profiles, sends one warning when needed, then calls the same operation. The warning title and description use the shared `VSS_LANG` setting (`en` or `fr`). Setup can schedule it as one global job; do not schedule it separately per profile.
 
-With `--no-upgrade`, the same stop, Discord refresh, and restart sequence runs without SteamCMD or a branch. It does not require a valid Steam branch, server directory, SteamCMD path, or SteamCMD service user. The setup menu also offers a restart without upgrade.
+By default, maintenance restarts without SteamCMD. `--no-update` selects that mode explicitly; the legacy `--no-upgrade` remains an alias. Restart-only maintenance does not require a valid Steam branch, server directory, SteamCMD path, or SteamCMD service user. The setup menu offers both restart and update actions.
 
-The branch is passed to SteamCMD as `-beta <branch>` ([SteamCMD documentation](https://developer.valvesoftware.com/wiki/SteamCMD)). Without an argument, setup uses `VSSSTEAMBRANCH` from the shared `.env`, including for scheduled maintenance. New installations and existing shared configurations missing this setting default to `default_old` (the previous stable release); set it to `public` for the current stable release. An argument overrides the setting for that update only.
+With `--with-update`, the branch is passed to SteamCMD as `-beta <branch>` ([SteamCMD documentation](https://developer.valvesoftware.com/wiki/SteamCMD)). The executed command, including the service user and shell-quoted arguments, is displayed before SteamCMD starts. Without an explicit branch, setup uses `VSSSTEAMBRANCH` from the shared `.env`, or `public` if missing or empty. An explicit branch after `--with-update`, either `public` or `branch=public`, is saved to the shared `.env` before services stop; the `public` fallback is saved too. Existing configured values are preserved when no branch is supplied. Saving the selection does not imply the update succeeded. The setup menu displays the configured branch and available choices before confirmation.
+
+After a successful update and service restoration, setup compares the installed build ID from `VHSERVERDIR/steamapps/appmanifest_896660.acf` with the requested branch's current build from SteamCMD `app_info_print`. A match is indicative, not proof of branch identity: multiple branches can share a build. A mismatch, unreadable manifest, failed metadata query, or 20-second timeout is reported without changing the maintenance result. Restart-only maintenance skips this check.
 
 Accepted names are `public`, `default_old`, `default_pre1_0`, `default_preml`, `default_precta`, `default_prebw`, `default_preal`, and `public-test`. Invalid names stop maintenance before services are stopped. This list must be updated if Valve changes the available branches. The command does not support `-betapassword` for password-protected branches such as `public-test`.
 
@@ -78,12 +82,14 @@ Schedule or remove the global planned maintenance job from setup:
 
 ```bash
 ./setup --schedule-maintenance
-# Or replace it with a daily restart without SteamCMD:
-./setup --schedule-maintenance --no-upgrade
+# Or replace it with a daily update using the configured branch:
+./setup --schedule-maintenance --with-update
+# Optionally pin a branch in the scheduled command:
+./setup --schedule-maintenance --with-update public
 ./setup --remove-maintenance-schedule
 ```
 
-Scheduling adds one idempotent entry to root's crontab for daily 05:00 system-local time. It requires `sudo`; if an older manual `vss.maintenance` cron entry exists, remove it first to avoid duplicate updates. The scheduled job checks every profile for connected players, then performs one global update or, with `--no-upgrade`, one global restart without updating. Scheduling either mode replaces the other; the setup menu offers both.
+Scheduling adds one idempotent entry to root's crontab for daily 05:00 system-local time. It requires `sudo`; if an older manual `vss.maintenance` cron entry exists, remove it first to avoid duplicate updates. The job checks all profiles and defaults to restart-only; `--with-update` opts into updating. A pinned branch is saved to `.env` when the scheduled update runs, not when it is scheduled. Scheduling either mode replaces the other; the setup menu offers both. **Existing cron entries without options now restart without updating**: add `--with-update` manually or reschedule if updates are wanted. Existing `--no-upgrade` jobs remain restart-only.
 
 Setup also rejects overlapping Valheim port ranges and HTTP ports across profiles. HTTP ports must not overlap any profile's Valheim range.
 

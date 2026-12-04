@@ -1378,15 +1378,18 @@ function remove_profile_cron() {
 
 function set_maintenance_cron() {
   local script_command
-  local mode="${1:-}"
   local marker="# vss-maintenance"
   local entry
   local current_cron
   local updated_cron
 
+  parse_maintenance_options "$@" || return 2
   printf -v script_command '%q' "$CWD/vss.maintenance"
-  if [ "$mode" = '--no-upgrade' ]; then
-    script_command="$script_command --no-upgrade"
+  if [ "$MAINTENANCE_WITH_UPDATE" -eq 1 ]; then
+    script_command="$script_command --with-update"
+    if [ -n "$MAINTENANCE_BRANCH" ]; then
+      script_command="$script_command $MAINTENANCE_BRANCH"
+    fi
   fi
   entry="0 5 * * * $script_command $marker"
   current_cron="$(sudo crontab -l 2>/dev/null || true)"
@@ -1397,10 +1400,10 @@ function set_maintenance_cron() {
     echo "Could not install the global maintenance schedule in root's crontab." >&2
     return 1
   fi
-  if [ "$mode" = '--no-upgrade' ]; then
-    echo "Global restart without upgrade is scheduled daily at 05:00 local time in root's crontab."
+  if [ "$MAINTENANCE_WITH_UPDATE" -eq 1 ]; then
+    echo "Global maintenance with update is scheduled daily at 05:00 local time in root's crontab."
   else
-    echo "Global maintenance is scheduled daily at 05:00 local time in root's crontab."
+    echo "Global restart without update is scheduled daily at 05:00 local time in root's crontab."
   fi
   echo "Remove any older manual vss.maintenance cron entry to avoid running it twice."
 }
@@ -1468,6 +1471,70 @@ function valid_valheim_steam_branch() {
   esac
 }
 
+function parse_maintenance_options() {
+  MAINTENANCE_WITH_UPDATE=0
+  MAINTENANCE_BRANCH=''
+  case "${1:-}" in
+    '')
+      if [ "$#" -eq 0 ]; then return 0; fi
+      ;;
+    --no-update|--no-upgrade)
+      if [ "$#" -eq 1 ]; then return 0; fi
+      ;;
+    --with-update)
+      if [ "$#" -eq 1 ]; then
+        MAINTENANCE_WITH_UPDATE=1
+        return 0
+      fi
+      if [ "$#" -eq 2 ]; then
+        MAINTENANCE_BRANCH="${2#branch=}"
+        if valid_valheim_steam_branch "$MAINTENANCE_BRANCH"; then
+          MAINTENANCE_WITH_UPDATE=1
+          return 0
+        fi
+        printf 'Invalid Valheim Steam branch: %s\n' "${MAINTENANCE_BRANCH:-<empty>}" >&2
+        return 2
+      fi
+      ;;
+  esac
+  printf 'Usage: [--no-update | --with-update [STEAM_BRANCH]]\n' >&2
+  return 2
+}
+
+function maintenance_branch_help() {
+  cat <<'EOF'
+Accepted Valheim Steam branches:
+  public            Current stable release
+  default_old       Previous stable release
+  default_pre1_0    Last stable release before Valheim 1.0
+  default_preml     Before Mistlands
+  default_precta    Before Call to Arms
+  default_prebw     Before Bog Witch
+  default_preal     Before Ashlands
+  public-test       Public test branch (may require a beta password)
+SteamCMD beta passwords are not supported. Branch availability can change:
+  https://steamdb.info/app/896660/depots/
+Back up worlds before switching branches; clients must use a compatible version.
+EOF
+}
+
+function maintenance_help() {
+  cat <<'EOF'
+Usage:
+  ./vss.maintenance [--no-update|--with-update [STEAM_BRANCH]]
+  ./setup --maintenance-update [--no-update|--with-update [STEAM_BRANCH]]
+  ./setup --schedule-maintenance [--no-update|--with-update [STEAM_BRANCH]]
+
+vss.maintenance warns connected players, then runs the global maintenance.
+By default, maintenance restarts without running SteamCMD. --with-update enables
+the update and uses shared VSSSTEAMBRANCH (default: public) unless a
+branch is supplied, as STEAM_BRANCH or branch=STEAM_BRANCH. --no-update
+explicitly selects restart-only mode; --no-upgrade remains an alias. An explicit
+branch or missing/empty setting is saved in the shared .env before updating.
+EOF
+  maintenance_branch_help
+}
+
 function update_maintenance_discord() (
   local profile="$1"
   local message_id
@@ -1493,9 +1560,52 @@ function update_maintenance_discord() (
   fi
 )
 
+function check_maintenance_steam_build() {
+  local branch="$1"
+  local manifest="$VHSERVERDIR/steamapps/appmanifest_896660.acf"
+  local installed published app_info
+
+  if [ ! -r "$manifest" ]; then
+    printf 'Steam build check unavailable: cannot read %s.\n' "$manifest" >&2
+    return 1
+  fi
+  installed="$(awk -F '"' '
+    /^[[:space:]]*{/ { depth++; next }
+    /^[[:space:]]*}/ { depth--; next }
+    depth == 1 && $2 == "buildid" && $4 ~ /^[0-9]+$/ { print $4; exit }
+  ' "$manifest")"
+  if [ -z "$installed" ]; then
+    printf 'Steam build check unavailable: installed build ID not found in %s.\n' "$manifest" >&2
+    return 1
+  fi
+  if ! app_info="$(timeout --kill-after=2s 20s sudo -u "$USERSERVICE" "$STEAMCMDPATH" \
+      +force_install_dir "$VHSERVERDIR" +login anonymous +app_info_update 1 +app_info_print 896660 +exit)"; then
+    printf 'Steam build check unavailable: SteamCMD metadata lookup failed or timed out.\n' >&2
+    return 1
+  fi
+  published="$(printf '%s\n' "$app_info" | awk -F '"' -v branch="$branch" '
+    /^[[:space:]]*{/ { depth++; path[depth] = pending; pending = ""; next }
+    /^[[:space:]]*}/ { delete path[depth]; depth--; next }
+    NF >= 3 && $2 != "" && $4 == "" { pending = $2; next }
+    depth >= 3 && path[depth-2] == "depots" && path[depth-1] == "branches" &&
+      path[depth] == branch && $2 == "buildid" && $4 ~ /^[0-9]+$/ { print $4; exit }
+  ')"
+  if [ -z "$published" ]; then
+    printf 'Steam build check unavailable: published build ID for %s not found (installed: %s).\n' \
+      "$branch" "$installed" >&2
+    return 1
+  fi
+  if [ "$installed" != "$published" ]; then
+    printf 'Steam build mismatch for %s: installed %s, published %s.\n' "$branch" "$installed" "$published" >&2
+    return 1
+  fi
+  printf 'Installed build %s matches the published build for %s; multiple branches may share a build.\n' \
+    "$installed" "$branch"
+}
+
 function run_server_maintenance() {
-  local branch="${1:-${VSSSTEAMBRANCH-default_old}}"
-  local no_upgrade=0
+  local branch=''
+  local no_upgrade=1
   local profile
   local unit
   local update_status=0
@@ -1503,11 +1613,15 @@ function run_server_maintenance() {
   local -a profiles=()
   local -a installed_units=()
   local -a active_units=()
-  if [ "$branch" = '--no-upgrade' ]; then
-    no_upgrade=1
-  elif ! valid_valheim_steam_branch "$branch"; then
-    printf 'Invalid Valheim Steam branch: %s; maintenance was not run.\n' "${branch:-<empty>}" >&2
-    return 1
+  local -a steam_command=()
+  parse_maintenance_options "$@" || return 2
+  if [ "$MAINTENANCE_WITH_UPDATE" -eq 1 ]; then
+    no_upgrade=0
+    branch="${MAINTENANCE_BRANCH:-${VSSSTEAMBRANCH:-public}}"
+    if ! valid_valheim_steam_branch "$branch"; then
+      printf 'Invalid Valheim Steam branch: %s; maintenance was not run.\n' "${branch:-<empty>}" >&2
+      return 1
+    fi
   fi
 
   while IFS= read -r profile; do
@@ -1544,6 +1658,16 @@ function run_server_maintenance() {
     return 1
   fi
 
+  if [ "$no_upgrade" -eq 0 ] && { [ -n "$MAINTENANCE_BRANCH" ] || [ -z "${VSSSTEAMBRANCH:-}" ]; }; then
+    if ! write_env_value "$CWD/.env" VSSSTEAMBRANCH "$branch"; then
+      printf 'Could not save VSSSTEAMBRANCH; maintenance was not run.\n' >&2
+      return 1
+    fi
+    VSSSTEAMBRANCH="$branch"
+    export VSSSTEAMBRANCH
+    printf 'Saved shared Steam branch: %s\n' "$branch"
+  fi
+
   if [ "$no_upgrade" -eq 1 ]; then
     printf 'Stopping all %s installed Valheim server instance(s) for restart without upgrade.\n' "${#installed_units[@]}"
   else
@@ -1565,8 +1689,12 @@ function run_server_maintenance() {
 
   if [ "$no_upgrade" -eq 0 ]; then
     printf 'Updating Valheim server files in %s with SteamCMD (branch: %s).\n' "$VHSERVERDIR" "$branch"
-    if ! sudo -u "$USERSERVICE" "$STEAMCMDPATH" +force_install_dir "$VHSERVERDIR" \
-        +login anonymous +app_update 896660 -beta "$branch" validate +exit; then
+    steam_command=(sudo -u "$USERSERVICE" "$STEAMCMDPATH" +force_install_dir "$VHSERVERDIR" \
+        +login anonymous +app_update 896660 -beta "$branch" validate +exit)
+    printf 'SteamCMD command:'
+    printf ' %q' "${steam_command[@]}"
+    printf '\n'
+    if ! "${steam_command[@]}"; then
       echo "SteamCMD update failed." >&2
       update_status=1
     fi
@@ -1576,6 +1704,9 @@ function run_server_maintenance() {
 
   if ! restart_maintenance_services "${active_units[@]}"; then
     restart_status=1
+  fi
+  if [ "$no_upgrade" -eq 0 ] && [ "$update_status" -eq 0 ]; then
+    check_maintenance_steam_build "$branch" || true
   fi
   if [ "$update_status" -ne 0 ] || [ "$restart_status" -ne 0 ]; then
     echo "Maintenance completed with errors; inspect SteamCMD and systemd service status." >&2
@@ -2845,10 +2976,12 @@ new_menu(){
         ;;
       15)
         printf 'This updates shared Valheim server files. Every installed server instance will be stopped first; only instances that were running will be restarted sequentially.\n'
+        printf 'Configured Steam branch: %s\n' "${VSSSTEAMBRANCH:-public}"
+        maintenance_branch_help
         printf 'Type UPDATE to continue: '
         read -r confirmation
         if [ "$confirmation" = "UPDATE" ]; then
-          run_server_maintenance || notice="Maintenance failed; review the errors above and service status."
+          run_server_maintenance --with-update || notice="Maintenance failed; review the errors above and service status."
         else
           notice="Maintenance cancelled."
         fi
@@ -2858,7 +2991,7 @@ new_menu(){
         printf 'Type SCHEDULE to continue: '
         read -r confirmation
         if [ "$confirmation" = "SCHEDULE" ]; then
-          set_maintenance_cron || notice="Could not schedule maintenance; review the error above."
+          set_maintenance_cron --with-update || notice="Could not schedule maintenance; review the error above."
         else
           notice="Maintenance schedule was not changed."
         fi
@@ -2882,7 +3015,7 @@ new_menu(){
         printf 'Type RESTART to continue: '
         read -r confirmation
         if [ "$confirmation" = "RESTART" ]; then
-          run_server_maintenance --no-upgrade || notice="Maintenance failed; review the errors above and service status."
+          run_server_maintenance --no-update || notice="Maintenance failed; review the errors above and service status."
         else
           notice="Restart cancelled."
         fi
@@ -2892,7 +3025,7 @@ new_menu(){
         printf 'Type SCHEDULE to continue: '
         read -r confirmation
         if [ "$confirmation" = "SCHEDULE" ]; then
-          set_maintenance_cron --no-upgrade || notice="Could not schedule restart; review the error above."
+          set_maintenance_cron --no-update || notice="Could not schedule restart; review the error above."
         else
           notice="Maintenance schedule was not changed."
         fi
@@ -2909,9 +3042,10 @@ Usage:
   ./setup [SERVER_NAME]
   ./setup --list
   ./setup --create SERVER_NAME
-  ./setup --schedule-maintenance [--no-upgrade]
+  ./setup --schedule-maintenance [--no-update|--with-update [STEAM_BRANCH]]
   ./setup --remove-maintenance-schedule
-  ./setup --maintenance-update [STEAM_BRANCH|--no-upgrade]
+  ./setup --maintenance-update [--no-update|--with-update [STEAM_BRANCH]]
+  ./setup --maintenance-help
   ./setup --start-server SERVER_NAME
   ./setup --stop-server SERVER_NAME
   ./setup --restart-server SERVER_NAME
@@ -2924,6 +3058,8 @@ Usage:
   ./setup --set-r2modman-code SERVER_NAME CODE
   ./migrate-v2-to-v3
 EOF
+  printf '\n'
+  maintenance_branch_help
 }
 
 function run_discord_update() {
@@ -2965,6 +3101,18 @@ function setup_main() {
       setup_usage
       return 0
       ;;
+    --maintenance-help)
+      if [ "$#" -ne 1 ]; then
+        printf 'Option --maintenance-help does not accept arguments.\n' >&2
+        return 2
+      fi
+      maintenance_help
+      return 0
+      ;;
+    --validate-maintenance-options)
+      parse_maintenance_options "${@:2}"
+      return $?
+      ;;
     --list)
       list_server_profiles
       return 0
@@ -2992,21 +3140,11 @@ function setup_main() {
       direct_action="$1"
       ;;
     --maintenance-update)
-      if [ "$#" -gt 2 ] || { [ "$#" -eq 2 ] && [ -z "$2" ]; }; then
-        printf 'Option --maintenance-update accepts one Steam branch or --no-upgrade, not both.\n' >&2
-        return 2
-      fi
-      if [ "$#" -eq 2 ] && [ "$2" != '--no-upgrade' ] && ! valid_valheim_steam_branch "$2"; then
-        printf 'Invalid Valheim Steam branch: %s\n' "$2" >&2
-        return 2
-      fi
+      parse_maintenance_options "${@:2}" || return 2
       direct_action="$1"
       ;;
     --schedule-maintenance)
-      if [ "$#" -gt 2 ] || { [ "$#" -eq 2 ] && [ "$2" != '--no-upgrade' ]; }; then
-        printf 'Option --schedule-maintenance accepts only --no-upgrade.\n' >&2
-        return 2
-      fi
+      parse_maintenance_options "${@:2}" || return 2
       direct_action="$1"
       ;;
     --remove-maintenance-schedule)
@@ -3043,7 +3181,7 @@ function setup_main() {
   fi
 
   case "$direct_action" in
-    --schedule-maintenance) set_maintenance_cron "${2:-}"; return $? ;;
+    --schedule-maintenance) set_maintenance_cron "${@:2}"; return $? ;;
     --remove-maintenance-schedule) remove_maintenance_cron; return $? ;;
     --check-bepinex-config) check_bepinex_config_links; return $? ;;
     --recreate-bepinex-config-link) recreate_bepinex_config_link "$2"; return $? ;;
@@ -3060,7 +3198,7 @@ function setup_main() {
       printf 'No valid server profile is available for maintenance.\n' >&2
       return 1
     fi
-    run_server_maintenance "${2:-}"
+    run_server_maintenance "${@:2}"
     return $?
   fi
 

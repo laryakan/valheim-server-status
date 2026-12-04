@@ -35,13 +35,13 @@ if ! grep -q '^VSS_LANG=' "$CWD/.env"; then
   echo "FAIL: shared configuration did not synchronize new template settings" >&2
   exit 1
 fi
-if ! grep -Fxq 'VSSSTEAMBRANCH=default_old' "$CWD/.env"; then
+if ! grep -Fxq 'VSSSTEAMBRANCH=public' "$CWD/.env"; then
   echo "FAIL: shared configuration did not add the default Steam branch" >&2
   exit 1
 fi
-write_env_value "$CWD/.env" VSSSTEAMBRANCH public
+write_env_value "$CWD/.env" VSSSTEAMBRANCH default_old
 ensure_common_config
-if ! grep -Fxq 'VSSSTEAMBRANCH=public' "$CWD/.env"; then
+if ! grep -Fxq 'VSSSTEAMBRANCH=default_old' "$CWD/.env"; then
   echo "FAIL: shared configuration overwrote the configured Steam branch" >&2
   exit 1
 fi

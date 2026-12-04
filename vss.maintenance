@@ -3,8 +3,12 @@
 CWD="$( cd "$( dirname "${BASH_SOURCE[0]}" )" &> /dev/null && pwd )"
 source "$CWD/lib/config.sh"
 
-if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != '--no-upgrade' ]; }; then
-   printf 'Usage: %s [--no-upgrade]\n' "$0" >&2
+if [ "$#" -eq 1 ] && { [ "$1" = '--help' ] || [ "$1" = '-h' ]; }; then
+   exec "$CWD/setup" --maintenance-help
+fi
+
+if ! "$CWD/setup" --validate-maintenance-options "$@"; then
+   printf 'Usage: %s [--no-update|--with-update [STEAM_BRANCH]|--help]\n' "$0" >&2
    exit 2
 fi
 
